@@ -153,6 +153,11 @@ def t_model_long_directory(d):
 def t_model_full_directory(d):
     fs = [("F%03d" % i, prog("F")) for i in range(512)]
     b = boot(mkdsk(d), mkide(d, [(0, 1, 3, "Full", fs)])); eq(b.word(SYM["count"]), 512)
+def t_sna_label_and_messages(d):
+    fs = [("ASNA.BAS", prog("X")), ("GAME.SNA", bytes(5000)), ("GAME.SNB", bytes(500)), ("GAME.Z80", bytes(5000)), ("SNA", prog("Y"))]; b = boot(mkdsk(d, fs)); n = names(b)
+    eq(n, ["ASNA    .BAS", "DISK", "GAME    .SNA", "GAME    .Z80", "SNA"]); eq([r[17:24].strip() for r in b.text()[4:9]], ["BASIC", "BASIC", "SNA", "Z80", "BASIC"])
+    pick(b, "GAME.SNA"); b.key(" "); b.frames(10); assert "Snapshots need the +3e" in b.text()[21], b.text()[21]; b.close()
+    b = boot(mkdsk(d, fs), card(d)); b.key("O"); ready(b); b.key("O"); ready(b); pick(b, "GAME.SNA"); b.key(" "); b.frames(10); assert "Copy snapshots" in b.text()[21], b.text()[21]
 def t_model_small_font(d):
     """two columns; every file can be reached, and the bar is always on the right one"""
     sz = lambda i: 1 + i * 3 % 37; fs = [("F%03d%s" % (i, (".BAS", ".Z80", "")[i % 3]), prog("F%03d RUNS" % i, pad=sz(i) * 1000)) for i in range(100)] + [("ZBIG.BAS", bytes(300000)), ("ZHUGE.Z80", bytes(300000))]
@@ -228,6 +233,12 @@ def squash(d):
             o.append(d[i]); i += 1
             if d[i - 1] == 0xED and i < len(d): o.append(d[i]); i += 1       # a byte after a lone ED is never packed
     return bytes(o)
+def sna(colour, big):
+    """the same machine state as z80() makes, as a 48K or 128K .SNA"""
+    h = bytearray(27); h[0] = 0x3F; h[9:11] = b"\x78\x56"; h[11:13] = b"\xbc\x9a"; h[13:15] = b"\x34\x12"; h[15:17] = b"\x3a\x5c"; h[21:23] = b"\xff\x00"; h[25] = 1
+    b2 = bytearray(snapcode(colour).ljust(16384, b"\0")); bank = lambda n: bytes([0xA0 + n]) + bytes(16383)
+    if not big: h[23:25] = b"\xfe\xaf"; b2[0x2FFE:0x3000] = b"\x00\x80"; return bytes(h) + bytes(16384) + bytes(b2) + bytes([0x55]) + bytes(16383)      # PC is on the stack
+    h[23:25] = b"\x00\xb0"; return bytes(h) + bytes(16384) + bytes(b2) + bank(3) + b"\x00\x80\x13\x00" + b"".join(bank(n) for n in (0, 1, 4, 6, 7))
 def z80(colour, version):
     h = bytearray(30); h[0:2] = b"\x00\xff"; h[2:4] = b"\x34\x12"; h[4:6] = b"\x78\x56"; h[8:10] = b"\x00\xb0"; h[10] = 0x3F; h[12] = 0x20
     h[13:15] = b"\xbc\x9a"; h[23:25] = b"\x3a\x5c"; h[29] = 1
@@ -260,8 +271,9 @@ def make_cards(d):
     dos_run(d, games, ["FORMAT TO 0,31", 'NEW DATA "Games",16', 'NEW EXP "swap1",1', 'NEW DATA "Arcade",4', 'NEW DATA "Adventures",4', 'NEW DATA "Many",4'] + put("Games", games), sds)
     dos_run(d, one("ARC") + one("ADV") + one("SEC"), ["FORMAT TO 1,15", 'NEW DATA "1>Second card",8'] + put("Arcade", one("ARC")) + put("Adventures", one("ADV")) + put("1>Second card", one("SEC")), sds)
     dos_run(d, many, put("Many", many), sds)
+    for f in [("SNAP48.SNA", sna(4, False))], [("SNAP128.SNA", sna(5, True))]: dos_run(d, f, put("Games", f), sds)      # too big to share a floppy
     SETS[T.i] = sds
-RLIST = ["HELLO   .BAS", "NOAUTO  .BAS", "SNAP128 .Z80", "SNAP48  .Z80", "TWOPART"]
+RLIST = ["HELLO   .BAS", "NOAUTO  .BAS", "SNAP128 .SNA", "SNAP128 .Z80", "SNAP48  .SNA", "SNAP48  .Z80", "TWOPART"]
 def boot3e(dsk, iface=None, sds=None): b = bench3e(dsk, list(CARDS) if sds is None else sds); b.key("~"); ready(b, 8000); return b
 def both(f): return lambda d: f(d, T.i)
 def walk(b, n):
@@ -296,6 +308,10 @@ def snap(d, i, name, top, shot=None):
 def t_real3e_z80_48k_runs(d, i): snap(d, i, "SNAP48.Z80", 0x55)
 @both
 def t_real3e_z80_128k_runs(d, i): snap(d, i, "SNAP128.Z80", 0xA3)
+@both
+def t_real3e_sna_48k_runs(d, i): snap(d, i, "SNAP48.SNA", 0x55)
+@both
+def t_real3e_sna_128k_runs(d, i): snap(d, i, "SNAP128.SNA", 0xA3)
 def t_real3e_drives_started_from_sd(d):
     """nothing in the floppy drive: DISK and BROWSER.BIN copied to the card, as the README says"""
     sds = [os.path.join(d, "a.img")]; open(sds[0], "wb").truncate(32 << 20); fs = FILES[1:] + [("BROWSE", FILES[0][1]), ("HELLO.BAS", prog("HELLO RUNS"))]

@@ -1,7 +1,7 @@
 # +3e Browser
 
 A program browser and launcher for the Sinclair ZX Spectrum +3e. It finds the +3DOS partitions on an SD card or
-hard disk, mounts them, and lists and launches the BASIC programs and `.Z80` snapshots on them.
+hard disk, mounts them, and lists and launches the BASIC programs and `.Z80` and `.SNA` snapshots on them.
 
 **Download:** [`dist/p3e-browser.dsk`](dist/p3e-browser.dsk), a ready-made +3 disk image.
 
@@ -99,7 +99,7 @@ PCs cannot read +3e partitions directly. The
 
 ### Notes
 
-- `.Z80` snapshots must be on the card or hard disk. The +3e cannot load them from floppy.
+- Snapshots must end in `.Z80` or `.SNA`, and must be on the card or hard disk. The +3e cannot load them from floppy.
 - Programs copied from copy-protected floppies may not work from a partition.
 
 ## Using it
@@ -123,8 +123,8 @@ Digits (used by the joysticks) and the command letters D E F H K N R X cannot be
 ### Smaller font
 
 Press `F` in the file list for a smaller font, which shows 32 programs at once, in two columns, instead of 16. Press it
-again to go back. Up and down run through the first column and on into the second. The BASIC/Z80 column is left out, as
-snapshots always end in `.Z80`. The other screens keep the normal font.
+again to go back. Up and down run through the first column and on into the second. The type column is left out, as
+snapshots always end in `.Z80` or `.SNA`. The other screens keep the normal font.
 
 ![Small font](screenshots/small.png)
 
@@ -150,7 +150,7 @@ A brand new card must first be set up from +3 BASIC, see [Installing](#installin
 - A program is recognised by its +3DOS header, not its name. CODE, arrays and text files are left out.
 - Programs saved without `LINE` are RUN from their first line.
 - The chosen program's drive becomes the default, so multi-part games find their other files.
-- `.Z80` files use the +3e's `SPECTRUM` command, which only loads from a card or hard disk, not from floppies.
+- `.Z80` and `.SNA` files use the +3e's `SPECTRUM` command, which only loads from a card or hard disk, not from floppies.
 - Limits: 64 drives, 512 files a drive, 29 remembered hidden drives.
 
 ## Building and testing
@@ -165,7 +165,7 @@ The ROMs are not part of this project.
 
 - `[+3e ROM ...]`: the genuine +3e v1.43 ROMs with emulated SD cards (`mmc` ZXMMC, `dvm` DivMMC) and ATA disks
   (`div` divIDE, `sm8` simple 8-bit, `zxc` ZXCF with one card or ZXCF+ with two, `zxa` ZXATASP),
-  which those ROMs formatted, partitioned and filled themselves. Covers mounting, launching, 48K and 128K `.Z80` files,
+  which those ROMs formatted, partitioned and filled themselves. Covers mounting, launching, 48K and 128K snapshots,
   and running from the card or disk with no floppy. Partitions made or deleted by the browser must match the ROM's own `NEW DATA`, `MOVE ... BIN` and `MOVE ... FOR` byte for byte. Add e.g.
   `--iface=div` to test just one interface.
 - `[model]`: the +3 v4.1 ROMs with a model of the SD card calls, for awkward cases such as 20 partitions.

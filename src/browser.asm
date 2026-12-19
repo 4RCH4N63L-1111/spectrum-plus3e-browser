@@ -1,5 +1,5 @@
 ; +3e BROWSER - finds the +3DOS partitions on the SD card, mounts them, and lists and launches
-; the BASIC programs and .Z80 snapshots on them.   Runs at 32768, called from BASIC with USR.
+; the BASIC programs and .Z80 and .SNA snapshots on them.   Runs at 32768, called from BASIC with USR.
 
 DOS_VERSION   equ $0103
 DOS_OPEN      equ $0106
@@ -62,7 +62,8 @@ MAXDRV  equ 64
 ; list entry: 11 name characters, size in K (255 = more), kind
 K_AUTO  equ 0
 K_PLAIN equ 1               ; BASIC saved without LINE
-K_Z80   equ 2
+K_Z80   equ 2               ; this and above: snapshots
+K_SNA   equ 3
 E_SIZE  equ 13
 MAXENT  equ 512
 
@@ -793,20 +794,14 @@ classify: push hl
         pop hl
         ld de,8
         add hl,de
-        ld a,(hl)
-        cp 'Z'
-        jr nz,cl1
-        inc hl
-        ld a,(hl)
-        cp '8'
-        jr nz,cl1
-        inc hl
-        ld a,(hl)
-        cp '0'
-        jr nz,cl1
-        ld a,K_Z80
-        scf
-        ret
+        ld de,x_z80
+        ld c,K_Z80
+        call isext
+        ret c
+        ld de,x_sna
+        ld c,K_SNA
+        call isext
+        ret c
 cl1:    ld hl,fname
         ld bc,$0101          ; file 1, exclusive read
         ld de,$0001          ; must exist; read its header
@@ -834,6 +829,23 @@ cl1:    ld hl,fname
 cl2:    scf
         ret
 cl3:    or a
+        ret
+
+; carry and A = C if the extension at HL is the one at DE
+isext:  push hl
+        ld b,3
+ie1:    ld a,(de)
+        cp (hl)
+        jr nz,ie2
+        inc hl
+        inc de
+        djnz ie1
+        pop hl
+        ld a,c
+        scf
+        ret
+ie2:    pop hl
+        or a
         ret
 
 ; fname = "C:NAME.EXT",$FF for entry HL; fnlen = its length
@@ -888,7 +900,7 @@ launch: ld hl,(count)
         add hl,de
         ld a,(hl)
         cp K_Z80
-        jr nz,la2
+        jr c,la2
         ld a,(iside)
         or a
         ld hl,t_need3e
@@ -1228,8 +1240,10 @@ fr1:    call putc
         ld a,(hl)
         ld hl,t_kbas
         cp K_Z80
-        jr nz,fr2
+        jr c,fr2
         ld hl,t_kz80
+        jr z,fr2
+        ld hl,t_ksna
 fr2:    call puts
         pop hl
         ld a,(hl)
@@ -2783,8 +2797,8 @@ t_notready: db " No disk in the drive",0
 t_nodrive: db " This drive cannot be mounted",0
 t_unform: db " This disk is not formatted",0
 t_diskerr: db " +3DOS error     on this drive",0
-t_need3e: db " .Z80 files need the +3e ROMs",0
-t_needsd: db " Copy .Z80 files to the SD card",0
+t_need3e: db " Snapshots need the +3e ROMs",0
+t_needsd: db " Copy snapshots to the SD card",0
 t_drvhead: db " DRIVES",0
 t_dhelp1: db " FIRE hides  R rename  D return ",0
 t_dhelp2: db " N new  E delete  F format      ",0
@@ -2823,6 +2837,9 @@ t_symbol: db "SYMBOL SHIFT",0
 t_of:   db " of",0
 t_kbas: db "BASIC  ",0
 t_kz80: db "Z80    ",0
+t_ksna: db "SNA    ",0
+x_z80:  db "Z80"
+x_sna:  db "SNA"
 t_size: db "000K",0
 t_flop1: db "Floppy disk     "
 t_flop2: db "Second floppy   "
