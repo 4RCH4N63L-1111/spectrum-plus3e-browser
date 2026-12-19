@@ -72,13 +72,34 @@ If you would rather leave Loader alone, skip this step and start the browser fro
 
 ## Adding games
 
-- **From a +3 floppy:** put it in A: and use `COPY "A:*.*" TO "C:"`. This replaces files of the same name, including
-  the browser's own `DISK` if the floppy has one, so give such games a partition of their own.
-- **From a PC:** PCs cannot read +3e partitions directly. The
-  [+3e file transfer page](https://worldofspectrum.org/zxplus3e/transfers.html) lists tools that can.
-- `.Z80` snapshots must be on the card or hard disk. The +3e cannot load them from floppy.
+### From a +3 floppy
 
-Programs copied from copy-protected floppies may not work from a partition.
+Point C: at the partition you want the games in, copy them, then reboot. From +3 BASIC, with the games disk in A::
+
+    MOVE "C:" OUT
+    MOVE "C:" IN "Games"
+    COPY "A:*.*" TO "C:"
+
+- Put the name of your own partition in place of `Games`. To make a new one first, use e.g. `NEW DATA "Arcade",16`.
+- `MOVE "C:" OUT` frees the letter. Without it you get `Drive already mapped` if C: is in use. If C: was not in use,
+  leave that line out.
+- For more floppies, change the disk and repeat the `COPY` line.
+- `COPY` replaces files of the same name without asking. Many game disks have their own `DISK` file, which would replace
+  the browser's, so copy those to a different partition from the one the browser is on.
+
+**Then reboot:** reset the Spectrum, choose **Loader** and press ENTER to see the games in the +3e Browser. If they are
+on another partition, move left or right to reach it. There is no `ASN` in these commands, so the change to C: is only
+temporary: after the reboot C: is the browser's partition again.
+
+### From a PC
+
+PCs cannot read +3e partitions directly. The
+[+3e file transfer page](https://worldofspectrum.org/zxplus3e/transfers.html) lists tools that can.
+
+### Notes
+
+- `.Z80` snapshots must be on the card or hard disk. The +3e cannot load them from floppy.
+- Programs copied from copy-protected floppies may not work from a partition.
 
 ## Using it
 
