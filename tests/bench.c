@@ -129,10 +129,131 @@ static void sd_load(int i, const char *path)
     card[i].d = malloc(n); card[i].secs = n / 512; card[i].idle = 1; if (fread(card[i].d, 1, n, fp) != (size_t)n) exit(2); fclose(fp);
 }
 
+/* ---- ATA hard disks and CompactFlash cards ----
+   1 divIDE and 4 ZXATASP: 16-bit, master and slave.   2 simple 8-bit interface: master and slave.
+   3 ZXCF: 16-bit.  With one image it is the plain ZXCF; with two it is a ZXCF+, whose slots are chosen by port 1F.  The
+   slot select is taken from the +3e ROM's own driver.  The memory on the ZXCF and ZXATASP is not modelled.
+   The 8-bit interface has no high data byte, so half of every sector is lost; its image files hold only the low bytes. */
+static struct hd { uint8_t *d; uint32_t secs, cyls; int heads, spt; } hdd[2];
+static int hdif, hb = 512, slot;         /* interface, as above; image bytes per sector; ZXCF+ slot */
+static struct chan { uint8_t tf_[8], st, err, latch, buf[512]; int n, mode, left, busy, odd; uint32_t lba; } chans[2] = {{.st = 0x50, .err = 1}, {.st = 0x50, .err = 1}}, *ch = chans;
+#define tf ch->tf_
+#define hst ch->st
+#define herr ch->err
+#define hlatch ch->latch
+#define hbuf ch->buf
+#define hn ch->n
+#define hmode ch->mode
+#define hleft ch->left
+#define hbusy ch->busy
+#define hodd ch->odd
+#define hlba ch->lba
+static struct hd *hd_sel(void)            /* the drive now answering, or 0 */
+{
+    struct hd *h = hdif != 3 ? &hdd[tf[6] >> 4 & 1] : slot > 1 || (tf[6] & 0x10) ? 0 : &hdd[slot];
+    return h && h->d ? h : 0;
+}
+static long hdreads, hdwrites, hdchs;
+static void hd_word(uint8_t *p, int w, int v) { p[w * 2] = v; p[w * 2 + 1] = v >> 8; }
+static void hd_abort(int e) { hst = 0x51; herr = e; hmode = 0; }
+static int hd_seek(struct hd *h)          /* task file -> sector number */
+{
+    uint32_t c = tf[4] | tf[5] << 8;
+    if (tf[6] & 0x40) hlba = (uint32_t)(tf[6] & 15) << 24 | c << 8 | tf[3];
+    else { hdchs++; if (!tf[3] || tf[3] > h->spt || (tf[6] & 15) >= h->heads || c >= h->cyls) return 0; hlba = (c * h->heads + (tf[6] & 15)) * h->spt + tf[3] - 1; }
+    return hlba < h->secs;
+}
+static void hd_fetch(struct hd *h)
+{
+    if (hlba >= h->secs) { hd_abort(0x10); return; }
+    uint8_t *p = h->d + (size_t)hlba++ * hb; hdreads++;
+    for (int i = 0; i < 512; i++) hbuf[i] = hb == 512 ? p[i] : i & 1 ? 0xff : p[i / 2];
+    hn = 0; hmode = 1; hst = 0x58;
+}
+static void hd_cmd(int c)
+{
+    struct hd *h = hd_sel(); if (!h) return;
+    hst = 0x50; herr = 0; hmode = 0; hbusy = 3; hodd = 0; hleft = tf[2] ? tf[2] : 256;
+    if ((c & 0xF0) == 0x10 || (c & 0xF0) == 0x70) return;
+    switch (c) {
+    case 0x20: case 0x21: if (hd_seek(h)) hd_fetch(h); else hd_abort(0x10); break;
+    case 0x30: case 0x31: if (hd_seek(h)) { hmode = 2; hn = 0; hst = 0x58; } else hd_abort(0x10); break;
+    case 0x40: case 0x41: if (!hd_seek(h)) hd_abort(0x10); break;
+    case 0x90: herr = 1; break;
+    case 0x91: h->spt = tf[2]; h->heads = (tf[6] & 15) + 1; if (!h->spt) { hd_abort(4); break; } h->cyls = h->secs / (h->spt * h->heads); break;
+    case 0xEC: memset(hbuf, 0, 512); { uint32_t cy = h->secs / 1008 > 16383 ? 16383 : h->secs / 1008, cap = h->cyls * h->heads * h->spt;
+        hd_word(hbuf, 0, 0x0040); hd_word(hbuf, 1, cy); hd_word(hbuf, 3, 16); hd_word(hbuf, 6, 63); hd_word(hbuf, 49, 0x0200); hd_word(hbuf, 53, 1);
+        hd_word(hbuf, 54, h->cyls); hd_word(hbuf, 55, h->heads); hd_word(hbuf, 56, h->spt); hd_word(hbuf, 57, cap); hd_word(hbuf, 58, cap >> 16);
+        hd_word(hbuf, 60, h->secs); hd_word(hbuf, 61, h->secs >> 16); memcpy(hbuf + 54, "EBCN HAHDRD SI K ", 16); memset(hbuf + 70, ' ', 24); }
+        hleft = 1; hn = 0; hmode = 1; hst = 0x58; break;
+    case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE7: break;
+    default: hd_abort(4);
+    }
+}
+static int hd_reg(uint16_t p)             /* register 0-7, or -1 if the port is not the interface's */
+{
+    if (hdif == 1 && (p & 0xE3) == 0xA3) return p >> 2 & 7;
+    if (hdif == 2 && (p & 0xFF) == 0xEF) return (p >> 8 & 1) | (p >> 11 & 6);
+    if (hdif == 3 && (p & 0x10FF) == 0x00BF) return p >> 8 & 7;
+    return -1;
+}
+static void hd_next(struct hd *h)         /* a whole sector has been moved */
+{
+    if (hmode == 2) { for (int i = 0; i < hb; i++) h->d[(size_t)hlba * hb + i] = hbuf[hb == 512 ? i : i * 2]; hlba++; hdwrites++; }
+    hbusy = 2; hn = 0;
+    if (!--hleft) { hmode = 0; hst = 0x50; } else if (hmode == 1) hd_fetch(h); else if (hlba >= h->secs) hd_abort(0x10);
+}
+static uint8_t hd_in(int r)
+{
+    struct hd *h = hd_sel(); if ((!hdd[0].d && !hdd[1].d) || (hdif == 3 && (slot > 1 || !hdd[slot].d))) return 0xff;
+    if (!h) return 0;                     /* the other drive answers for a missing one */
+    if (r) hodd = 0;
+    if (r == 7) { if (hbusy) { hbusy--; return 0x80; } return hst; }
+    if (r == 1) return herr;
+    if (r) return tf[r];
+    if (hdif != 2 && hodd) { hodd = 0; return hlatch; }
+    if (hmode != 1 || hbusy) return 0xff;
+    uint8_t v = hbuf[hn]; hlatch = hbuf[hn + 1]; hodd = hdif != 2; hn += 2; if (hn == 512) hd_next(h);
+    return v;
+}
+static void hd_out(int r, uint8_t v)
+{
+    struct hd *h = hd_sel(); if (hdif == 3 && slot > 1) return;
+    if (r == 7) { hd_cmd(v); return; }
+    if (r) { hodd = 0; tf[r] = v; return; }
+    if (hdif != 2 && !hodd) { hlatch = v; hodd = 1; return; }
+    hodd = 0; if (hmode != 2 || hbusy || !h) return;
+    hbuf[hn] = hdif != 2 ? hlatch : v; hbuf[hn + 1] = hdif != 2 ? v : 0xff; hn += 2; if (hn == 512) hd_next(h);
+}
+/* the ZXATASP's 8255: A and B are the data bus; a rising edge of read (10) or write (08) with primary select (20) on C
+   moves one word to or from register C0-2 */
+static uint8_t pio[3], pioctl = 0x9B;
+static void pio_c(uint8_t v)
+{
+    uint8_t old = pio[2], m = (pioctl & 1 ? 0 : 0x0f) | (pioctl & 8 ? 0 : 0xf0); pio[2] = v = (old & ~m) | (v & m);
+    if (pioctl & 8) return;
+    if ((v & 0x78) == 0x30 && (old & 0x78) != 0x30) { uint8_t lo = hd_in(v & 7), hi = v & 7 ? 0xff : hd_in(0); if (pioctl & 16) pio[0] = lo; if (pioctl & 2) pio[1] = hi; }
+    if ((v & 0x78) == 0x28 && (old & 0x78) != 0x28) { hd_out(v & 7, pioctl & 16 ? 0xff : pio[0]); if (!(v & 7)) hd_out(0, pioctl & 2 ? 0xff : pio[1]); }
+}
+static void pio_out(int r, uint8_t v)
+{
+    if (r == 0) { if (!(pioctl & 16)) pio[0] = v; }
+    else if (r == 1) { if (!(pioctl & 2)) pio[1] = v; }
+    else if (r == 2) pio_c(v);
+    else if (v & 0x80) { pioctl = v; pio[0] = v & 16 ? 0xff : 0; pio[1] = v & 2 ? 0xff : 0; pio[2] = (v & 1 ? 0x0f : 0) | (v & 8 ? 0xf0 : 0); }
+    else pio_c(v & 1 ? pio[2] | 1 << (v >> 1 & 7) : pio[2] & ~(1 << (v >> 1 & 7)));
+}
+static void hd_load(int i, const char *path)
+{
+    FILE *fp = fopen(path, "rb"); if (!fp) exit(2); fseek(fp, 0, SEEK_END); long n = ftell(fp); rewind(fp); struct hd *h = &hdd[i];
+    h->d = malloc(n); h->secs = n / hb; h->heads = 16; h->spt = 63; h->cyls = h->secs / 1008; if (fread(h->d, 1, n, fp) != (size_t)n) exit(2); fclose(fp);
+}
+
 static uint8_t in(void *c, uint16_t p)
 {
-    (void)c;
-    if ((p & 0xff) == (divmmc ? 0xEB : 0x3F)) return sd_in();
+    (void)c; int r = hd_reg(p); if (r >= 0) return hd_in(r);
+    if (hdif == 4 && (p & 0x9F) == 0x9F) return (p >> 8 & 3) == 3 ? pioctl : pio[p >> 8 & 3];
+    if (!hdif && (p & 0xff) == (divmmc ? 0xEB : 0x3F)) return sd_in();
     if (!(p & 1)) { uint8_t v = 0x1f; for (int i = 0; i < 8; i++) if (!(p >> (8 + i) & 1)) v &= ~keys[i]; return v | 0xa0; }
     if ((p & 0xF002) == 0x2000) return xfer ? (xw ? 0xb0 : 0xf0) : nr ? 0xd0 : nc ? 0x90 : 0x80;
     if ((p & 0xF002) == 0x3000) return fdc_in();
@@ -140,9 +261,11 @@ static uint8_t in(void *c, uint16_t p)
 }
 static void out(void *c, uint16_t p, uint8_t v)
 {
-    (void)c;
-    if ((p & 0xff) == (divmmc ? 0xE7 : 0x1F)) { sel = (v & 3) == 2 ? &card[0] : (v & 3) == 1 ? &card[1] : 0; if (sel) sel->n = 0; return; }
-    if ((p & 0xff) == (divmmc ? 0xEB : 0x3F)) { sd_out(v); return; }
+    (void)c; int r = hd_reg(p); if (r >= 0) { hd_out(r, v); return; }
+    if (hdif == 4 && (p & 0x9F) == 0x9F) { pio_out(p >> 8 & 3, v); return; }
+    if (hdif == 3 && (p & 0xFF) == 0x1F && hdd[1].d) { slot = v; ch = &chans[v == 1]; return; }
+    if (!hdif && (p & 0xff) == (divmmc ? 0xE7 : 0x1F)) { sel = (v & 3) == 2 ? &card[0] : (v & 3) == 1 ? &card[1] : 0; if (sel) sel->n = 0; return; }
+    if (!hdif && (p & 0xff) == (divmmc ? 0xEB : 0x3F)) { sd_out(v); return; }
     if (!(p & 1)) border = v & 7;
     if ((p & 0xC002) == 0x4000) { if (!(p7 & 0x20)) p7 = v; }
     else if ((p & 0xF002) == 0x1000) { if (!(p7 & 0x20)) p1 = v; }
@@ -278,7 +401,7 @@ static void shot(const char *path)
 int main(int argc, char **argv)
 {
     char p[600], l[700], a[600]; int x, y;
-    for (int i = 2; i + 1 < argc; i += 2) if (!strcmp(argv[i], "--ide")) ide = argv[i + 1]; else if (!strcmp(argv[i], "--sd0")) sd_load(0, argv[i + 1]); else if (!strcmp(argv[i], "--sd1")) sd_load(1, argv[i + 1]); else if (!strcmp(argv[i], "--divmmc")) divmmc = atoi(argv[i + 1]); else if (!strcmp(argv[i], "--dsk")) {
+    for (int i = 2; i + 1 < argc; i += 2) if (!strcmp(argv[i], "--ide")) ide = argv[i + 1]; else if (!strcmp(argv[i], "--sd0")) sd_load(0, argv[i + 1]); else if (!strcmp(argv[i], "--sd1")) sd_load(1, argv[i + 1]); else if (!strcmp(argv[i], "--hdif")) { hdif = atoi(argv[i + 1]); hb = hdif == 2 ? 256 : 512; } else if (!strcmp(argv[i], "--hd0")) hd_load(0, argv[i + 1]); else if (!strcmp(argv[i], "--hd1")) hd_load(1, argv[i + 1]); else if (!strcmp(argv[i], "--divmmc")) divmmc = atoi(argv[i + 1]); else if (!strcmp(argv[i], "--dsk")) {
         FILE *fp = fopen(dskpath = argv[i + 1], "rb"); if (!fp) return 2; dsk = malloc(1 << 20); dsklen = fread(dsk, 1, 1 << 20, fp); fclose(fp); }
     for (int i = 0; i < 4; i++) { snprintf(p, sizeof p, "%s%d.rom", argv[1], i); FILE *fp = fopen(p, "rb"); if (!fp || fread(rom[i], 1, 16384, fp) != 16384) { fprintf(stderr, "no ROM %s\n", p); return 2; } fclose(fp); }
     if (ide) ide_load();
@@ -291,6 +414,8 @@ int main(int argc, char **argv)
         else if (sscanf(l, "mem %d %d", &x, &y) == 2) { while (y--) printf("%02x", x >= 0x4000 && x < 0xC000 ? *at(x) : ram[0][x & 0x3fff]), x++; }
         else if (!strncmp(l, "state", 5)) printf("%04x %d %02x %d %d %d %d", z.pc, romsel(), p1, calls[0], calls[1], calls[2], calls[3]);
         else if (sscanf(l, "savesd %d %599[^\n]", &x, a) == 2) { FILE *fp = fopen(a, "wb"); fwrite(card[x].d, 512, card[x].secs, fp); fclose(fp); }
+        else if (sscanf(l, "savehd %d %599[^\n]", &x, a) == 2) { FILE *fp = fopen(a, "wb"); fwrite(hdd[x].d, hb, hdd[x].secs, fp); fclose(fp); }
+        else if (!strncmp(l, "hdstat", 6)) printf("%ld %ld %ld", hdreads, hdwrites, hdchs);
         else if (!strncmp(l, "sdstat", 6)) printf("%ld %ld", sdreads, sdwrites);
         else if (sscanf(l, "save %599[^\n]", a) == 1) { FILE *fp = fopen(a, "wb"); fwrite(dsk, 1, dsklen, fp); fclose(fp); }
         puts(""); fflush(stdout);

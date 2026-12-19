@@ -14,9 +14,10 @@ hard disk, mounts them, and lists and launches the BASIC programs and `.Z80` sna
 - A way to load the disk image once: a floppy disk written from it, or a Gotek. A machine without a floppy drive
   needs the files put on the card from a PC instead, see [Adding games](#adding-games).
 
-**Tested so far:** SD cards with the genuine ZXMMC and DivMMC +3e ROMs, in emulation. IDE hard disks and CompactFlash
-use the same +3e commands and ROM calls, so they should work the same way, but have not been tested. The browser's
-messages say "card" for either. It has not been tried on a physical +3e.
+**Tested so far, all in emulation with the genuine +3e v1.43 ROMs:** SD cards on ZXMMC and DivMMC, and hard disks or
+CompactFlash on divIDE, the simple 8-bit IDE interface, ZXCF, ZXCF+ and ZXATASP. The other interfaces use the same +3e
+commands and ROM calls but have not been tested. The browser's messages say "card" for a hard disk too. It has not been
+tried on a physical +3e.
 
 ## Trying it from floppy
 
@@ -115,9 +116,17 @@ PCs cannot read +3e partitions directly. The
 | Change drive | O / P | left / right | left / right |
 | Launch | SPACE or ENTER | | fire |
 
-`D` drives (fire or `H` hides or shows one), `K` choose your own keys, `R` rescan, `X` exit to BASIC.
-Keys and hidden drives are saved in `BROWSER.CFG` on the drive the browser was started from.
+`D` drives (fire or `H` hides or shows one), `F` font size, `K` choose your own keys, `R` rescan, `X` exit to BASIC.
+Keys, font size and hidden drives are saved in `BROWSER.CFG` on the drive the browser was started from.
 Digits (used by the joysticks) and the command letters D E F H K N R X cannot be chosen as movement keys.
+
+### Smaller font
+
+Press `F` in the file list for a smaller font, which shows 32 programs at once, in two columns, instead of 16. Press it
+again to go back. Up and down run through the first column and on into the second. The BASIC/Z80 column is left out, as
+snapshots always end in `.Z80`. The other screens keep the normal font.
+
+![Small font](screenshots/small.png)
 
 ### Managing partitions
 
@@ -150,13 +159,15 @@ A brand new card must first be set up from +3 BASIC, see [Installing](#installin
     gcc -O2 -o tests/bench tests/bench.c tests/z80.c
     python3 tests/run_tests.py
 
-The tests need Pillow, the +3 v4.1 ROMs (`PLUS3_ROMS=path/prefix-`) and, in `roms/`, the `mmcen3e*` and `dvmen3e*`
-files from [p3eroms.zip](https://worldofspectrum.org/zxplus3e/p3eroms.html). The ROMs are not part of this project.
+The tests need Pillow, the +3 v4.1 ROMs (`PLUS3_ROMS=path/prefix-`) and, in `roms/`, the `mmcen3e*`, `dvmen3e*`, `diven3e*`,
+`sm8en3e*`, `zxcen3e*` and `zxaen3e*` files from [p3eroms.zip](https://worldofspectrum.org/zxplus3e/p3eroms.html).
+The ROMs are not part of this project.
 
-- `[+3e ROM]`: the genuine +3e v1.43 ROMs (ZXMMC and DivMMC versions) with emulated SD cards, which those ROMs
-  formatted, partitioned and filled themselves. Covers mounting, launching, 48K and 128K `.Z80` files, and running
-  from the card with no floppy. Partitions made or deleted by the browser must match the ROM's own `NEW DATA`,
-  `MOVE ... BIN` and `MOVE ... FOR` byte for byte.
+- `[+3e ROM ...]`: the genuine +3e v1.43 ROMs with emulated SD cards (`mmc` ZXMMC, `dvm` DivMMC) and ATA disks
+  (`div` divIDE, `sm8` simple 8-bit, `zxc` ZXCF with one card or ZXCF+ with two, `zxa` ZXATASP),
+  which those ROMs formatted, partitioned and filled themselves. Covers mounting, launching, 48K and 128K `.Z80` files,
+  and running from the card or disk with no floppy. Partitions made or deleted by the browser must match the ROM's own `NEW DATA`, `MOVE ... BIN` and `MOVE ... FOR` byte for byte. Add e.g.
+  `--iface=div` to test just one interface.
 - `[model]`: the +3 v4.1 ROMs with a model of the SD card calls, for awkward cases such as 20 partitions.
 - The rest run the +3 v4.1 ROMs from an emulated floppy.
 

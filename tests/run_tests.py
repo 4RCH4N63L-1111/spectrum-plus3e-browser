@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""End-to-end tests.  [+3e ROM] tests run the genuine +3e v1.43 ROMs (ZXMMC and DivMMC versions) against emulated SD
-cards; [model] tests run the +3 v4.1 ROMs with a model of the IDEDOS calls, for awkward cases; the rest are plain +3."""
-import os, shutil, sys, tempfile, traceback
+"""End-to-end tests.  [+3e ROM ...] tests run the genuine +3e v1.43 ROMs against emulated SD cards (mmc = ZXMMC, dvm =
+DivMMC) and IDE hard disks (div = divIDE, sm8 = simple 8-bit
+interface, zxc = ZXCF with one card or ZXCF+ with two, zxa = ZXATASP); [model] tests run the +3 v4.1 ROMs with a model of the IDEDOS calls, for awkward cases; the rest are plain +3."""
+import os, shutil, sys, tempfile, threading, traceback
 from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path[:0] = [HERE, ROOT, os.path.join(ROOT, "tools")]
@@ -58,6 +59,8 @@ def pick(b, name):
         if b.text()[4 + s][1:13].replace(" ", "") == name: return
         b.key("A")
     raise AssertionError("cannot select " + name)
+def small(b): return [r.rstrip() for r in b.small(SYM["font6"])]
+def small_sel(b): a = b.mem(0x5800, 768); r = [k for k in range(32) if a[(4 + k % 16) * 32 + k // 16 * 16:][:16] == b"\x68" * 16]; eq((len(r), a[128:640].count(0x68)), (1, 16)); return r[0]
 def eq(a, b): assert a == b, "got %r, wanted %r" % (a, b)
 LISTED = ["HELLO   .BAS", "NOAUTO  .BAS", "TRAP    .Z80", "TWOPART"]
 
@@ -150,14 +153,48 @@ def t_model_long_directory(d):
 def t_model_full_directory(d):
     fs = [("F%03d" % i, prog("F")) for i in range(512)]
     b = boot(mkdsk(d), mkide(d, [(0, 1, 3, "Full", fs)])); eq(b.word(SYM["count"]), 512)
+def t_model_small_font(d):
+    """two columns; every file can be reached, and the bar is always on the right one"""
+    sz = lambda i: 1 + i * 3 % 37; fs = [("F%03d%s" % (i, (".BAS", ".Z80", "")[i % 3]), prog("F%03d RUNS" % i, pad=sz(i) * 1000)) for i in range(100)] + [("ZBIG.BAS", bytes(300000)), ("ZHUGE.Z80", bytes(300000))]
+    b = boot(mkdsk(d), mkide(d, [(0, 1, 3, "Lots", fs)])); n = b.word(SYM["count"]); eq(n, 101); [b.key("A") for _ in range(20)]; b.key("F"); ready(b)
+    want = [" F%03d    %s%s  %3dK" % (i, " " if i % 3 == 2 else ".", ("BAS", "Z80", "   ")[i % 3], (len(fs[i][1]) + 1023) // 1024) for i in range(100)] + [" ZHUGE   .Z80  255K+"]
+    eq(small(b), want[:32]); eq(small_sel(b), 20)
+    for i in list(range(21, n)) + [n - 1] + list(range(n - 2, -1, -1)) + [0]:
+        b.key("A" if b.word(SYM["sel"]) < i or i == n - 1 else "Q"); b.frames(25 if b.word(SYM["sel"]) % 16 in (0, 15) else 2); eq(b.word(SYM["sel"]), i); eq(small(b)[small_sel(b)], want[i])
+    for _ in range(37): b.key("A")
+    b.frames(30); b.key("F"); ready(b); eq(names(b)[selected(b)], "F037    .Z80"); b.key("F"); ready(b); eq(small(b)[small_sel(b)], want[37]); b.key("A"); b.key("A"); eq(small_sel(b) >= 16, True); b.key(" "); assert b.wait("F039 RUNS", 6000), b.text()
+def t_model_small_font_is_remembered(d):
+    dsk = mkdsk(d, GAMES); b = boot(dsk); eq(names(b), ["DISK"] + LISTED); b.key("F"); ready(b); w = [r[1:13].strip() for r in small(b) if r]; eq(w, ["DISK"] + LISTED); assert not b.text()[21].strip(), b.text()[21]
+    b.cmd("save " + dsk); b.close(); b = boot(dsk); eq([r[1:13].strip() for r in small(b) if r], w); b.key("D"); b.frames(12); eq(rows(b)[0][1:], ("Floppy disk", "shown")); b.key("D"); ready(b); eq(small_sel(b), 0)
+    b.key("K"); b.frames(10)
+    for k in "WSOP ": b.key(k)
+    ready(b); b.key("S"); eq(small_sel(b), 1); b.key("F"); ready(b); eq(names(b)[selected(b)], LISTED[0]); b.cmd("save " + dsk); b.close(); b = boot(dsk); eq(names(b), ["BROWSER", "DISK"][1:] + LISTED)
+def t_model_small_font_every_character(d):
+    """each character is drawn as designed wherever it lands, and no two look alike"""
+    b = boot(mkdsk(d, GAMES)); g = b.mem(SYM["font6"], 384); eq(len({g[i * 6:i * 6 + 6] for i in range(64)}), 64); assert all(not x & 7 for x in g); b.close()
+    cs = [c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#$@^_{}~'`&+-"]; fs = [("".join(cs[(i + k) % len(cs)] for k in range(8)) + ".BAS", prog("X")) for i in range(len(cs))]
+    b = boot(mkdsk(d), mkide(d, [(0, 1, 3, "Chars", fs)])); b.key("F"); ready(b); up = {ord(c): chr(ord(c) - 32) for c in "`{|}~"}
+    eq([r[1:13] for r in small(b)], [n.translate(up) for n, _ in sorted(fs)][:32])
+def t_model_small_font_empty_list(d):
+    b = boot(mkdsk(d), mkide(d, [(0, 1, 3, "Empty", [])])); a = b.text()[21]; assert "No programs" in a, a; b.key("F"); ready(b); eq(b.text()[21], a); eq("".join(small(b)), "")
 def t_model_twenty_partitions(d):
     b = boot(mkdsk(d), mkide(d, [(0, i + 1, 3, "Part %d" % i, [("P%d" % i, prog("P%d RUNS" % i))]) for i in range(20)], "limit 16\n"))
     for i in range(20): assert "Part %d " % i in drive(b) and names(b) == ["P%d" % i], (i, drive(b), names(b), b.text()[21]); b.key("P"); ready(b)
     assert "Floppy" in drive(b)
 
 # ---- the genuine +3e v1.43 ROMs, with SD cards that those ROMs formatted and filled themselves ----
-P3E = os.environ.get("PLUS3E_ROMS", os.path.join(ROOT, "roms")); CARDS = []
-HAVE_P3E = os.path.exists(P3E + "/mmcen3e0.rom")
+P3E = os.environ.get("PLUS3E_ROMS", os.path.join(ROOT, "roms"))
+ALL = ("mmc", "dvm", "div", "sm8", "zxc", "zxa"); IFACES = [i for i in ALL if os.path.exists("%s/%sen3e0.rom" % (P3E, i))]
+T = threading.local()                    # T.i is the interface this thread is testing
+SETS = {}
+class Cards:
+    """the two ready-made cards or hard disks for the interface being tested"""
+    def __getitem__(self, k): return SETS[T.i][k]
+CARDS = Cards()
+def bench3e(dsk, sds):
+    b = Bench(dsk, roms="%s/%sen3e" % (P3E, T.i), sd=sds, divmmc=T.i == "dvm", hdif={"div": 1, "sm8": 2, "zxc": 3, "zxa": 4}.get(T.i, 0))
+    if T.i != IFACES[0]: b.png = lambda *a: None      # one set of screenshots is enough
+    assert b.wait("Loader"), b.text(); b.frames(20); return b
 
 def snapcode(colour):
     """store the registers it starts with and the top of page memory at 9000, then count for ever"""
@@ -204,14 +241,14 @@ def z80(colour, version):
 def dos_run(d, dsk_files, lines, sds):
     """autorun a BASIC program on the +3e, answering Y to everything, and write the cards back"""
     p = os.path.join(d, "setup.dsk"); open(p, "wb").write(plus3.dsk([("DISK", plus3.program([(i * 10 + 10, l) for i, l in enumerate(lines + ["PRINT '\"ALL DONE\"", "GO TO %d" % (len(lines) * 10 + 20)])], 10))] + dsk_files))
-    b = Bench(p, roms=P3E + "/mmcen3e", sd=sds); assert b.wait("Loader"); b.frames(20); b.key("~")
+    b = bench3e(p, sds); b.key("~")
     for _ in range(1500):
         b.frames(20); t = b.text()
         if any("(Y/N)" in r for r in t): b.key("Y")
         if any("ALL DONE" in r for r in t): break
         assert not any(", %d0:" % i in t[23] and "OK" not in t[23] for i in range(99)), t
     else: raise AssertionError(t)
-    for i, c in enumerate(sds): b.cmd("savesd %d %s" % (i, c))
+    for i, c in enumerate(sds): b.savecard(i, c)
     b.close()
 def make_cards(d):
     sds = [os.path.join(d, "sd0.img"), os.path.join(d, "sd1.img")]
@@ -223,18 +260,10 @@ def make_cards(d):
     dos_run(d, games, ["FORMAT TO 0,31", 'NEW DATA "Games",16', 'NEW EXP "swap1",1', 'NEW DATA "Arcade",4', 'NEW DATA "Adventures",4', 'NEW DATA "Many",4'] + put("Games", games), sds)
     dos_run(d, one("ARC") + one("ADV") + one("SEC"), ["FORMAT TO 1,15", 'NEW DATA "1>Second card",8'] + put("Arcade", one("ARC")) + put("Adventures", one("ADV")) + put("1>Second card", one("SEC")), sds)
     dos_run(d, many, put("Many", many), sds)
-    CARDS[:] = sds
+    SETS[T.i] = sds
 RLIST = ["HELLO   .BAS", "NOAUTO  .BAS", "SNAP128 .Z80", "SNAP48  .Z80", "TWOPART"]
-def boot3e(dsk, iface="mmc", sds=None):
-    b = Bench(dsk, roms="%s/%sen3e" % (P3E, iface), sd=CARDS if sds is None else sds, divmmc=iface == "dvm")
-    assert b.wait("Loader"), b.text(); b.frames(20); b.key("~"); ready(b, 8000); return b
-def both(f):
-    def t(d):
-        for i in ("mmc", "dvm"):
-            s = os.path.join(d, i); os.makedirs(s)
-            try: f(s, i)
-            except AssertionError as e: raise AssertionError("%s: %s" % (i, e))
-    return t
+def boot3e(dsk, iface=None, sds=None): b = bench3e(dsk, list(CARDS) if sds is None else sds); b.key("~"); ready(b, 8000); return b
+def both(f): return lambda d: f(d, T.i)
 def walk(b, n):
     seen = []
     for _ in range(n): seen.append((drive(b)[4:20].strip(), names(b))); b.key("P"); ready(b)
@@ -271,9 +300,9 @@ def t_real3e_drives_started_from_sd(d):
     """nothing in the floppy drive: DISK and BROWSER.BIN copied to the card, as the README says"""
     sds = [os.path.join(d, "a.img")]; open(sds[0], "wb").truncate(32 << 20); fs = FILES[1:] + [("BROWSE", FILES[0][1]), ("HELLO.BAS", prog("HELLO RUNS"))]
     dos_run(d, fs, ["FORMAT TO 0,15", 'NEW DATA "Boot",8', 'MOVE "C:" IN "Boot" ASN'] + ['COPY "A:%s" TO "C:%s"' % (n, n if n != "BROWSE" else "DISK") for n, _ in fs] + ['LOAD "C:" ASN'], sds)
-    b = Bench(None, roms=P3E + "/mmcen3e", sd=sds); assert b.wait("Loader"); b.frames(20); b.key("~"); ready(b, 8000)
+    b = bench3e(None, sds); b.key("~"); ready(b, 8000)
     eq((drive(b)[1:3], names(b)), ("C:", ["DISK", "HELLO   .BAS"])); b.key("D"); b.frames(10); b.key("A"); b.key("H"); b.key("D"); ready(b)
-    b.cmd("savesd 0 " + sds[0]); b.close(); b = Bench(None, roms=P3E + "/mmcen3e", sd=sds); assert b.wait("Loader"); b.frames(20); b.key("~"); ready(b, 8000)
+    b.savecard(0, sds[0]); b.close(); b = bench3e(None, sds); b.key("~"); ready(b, 8000)
     b.key("D"); b.frames(10); r = b.text(); assert "hidden" in r[5] and "hidden" not in r[4], r; b.key("D"); ready(b)
     pick(b, "HELLO.BAS"); b.key("5"); assert b.wait("HELLO RUNS"), b.text()
 def t_real3e_no_card(d):
@@ -285,6 +314,11 @@ def t_real3e_hide_joystick_and_keys(d):
     assert "Arcade" in drive(b), drive(b); b.key("7"); ready(b); assert "Many" in drive(b), drive(b)
     for _ in range(20): b.key("3")
     eq(b.word(SYM["sel"]), 20); b.key("5"); assert b.wait("GAME 20"), b.text()
+
+@both
+def t_real3e_small_font(d, i):
+    b = boot3e(mkdsk(d), i); b.key("F"); ready(b); eq([r[1:13].strip() for r in small(b) if r], RLIST); [(b.key("P"), ready(b)) for _ in range(3)]; b.frames(30); b.png(SHOTS + "/small.png")
+    eq([r[1:8] for r in small(b)], ["G%02d    " % k for k in range(32)]); [b.key("A") for _ in range(33)]; b.frames(30); eq((small(b)[0][1:4], small(b)[small_sel(b)][1:4]), ("G16", "G33")); b.key(" "); assert b.wait("GAME 33"), b.text()
 
 # ---- creating, deleting and formatting partitions ----
 def settle(b, *want):
@@ -298,7 +332,7 @@ def typ(b, s):
 def blank(d, maxp=15, mb=32, name="c.img", start=("FORMAT TO 0,%d",), more=()):
     c = os.path.join(d, name); open(c, "wb").truncate(mb << 20); dos_run(d, [], [start[0] % maxp] + list(more), [c]); return c
 def image(b, d, n=0):
-    p = os.path.join(d, "out.img"); b.cmd("savesd %d %s" % (n, p)); return open(p, "rb").read()
+    p = os.path.join(d, "out.img"); b.savecard(n, p); return open(p, "rb").read()
 def drives(b): b.key("D"); b.frames(12); return rows(b)
 def rows(b): return [(r[1], r[4:20].strip(), r[21:].strip()) for r in b.text()[4:20] if r.strip()]
 def goto(b, name):
@@ -331,8 +365,8 @@ def t_real3e_delete_matches_MOVE_BIN(d):
 def t_real3e_format_empties_only_that_one(d, i):
     b = boot3e(mkdsk(d), i); drives(b); goto(b, "Adventures"); b.key("F"); settle(b, "Y or N"); b.key("Y"); settle(b, "formatted"); goto(b, "Games"); b.key("F"); settle(b, "Y or N"); b.key("Y"); settle(b, "formatted")
     eq(rows(b)[0], ("C", "Games", "shown")); b.key("D"); ready(b); w = dict(walk(b, 7)); eq([len(w[k]) for k in ("Games", "Arcade", "Adventures", "Many", "Second card")], [0, 1, 0, 16, 1])
-    old, new = open(CARDS[0], "rb").read(), image(b, d); ch = [k // 512 for k in range(0, len(old), 512) if old[k:k + 512] != new[k:k + 512]]
-    assert 2 <= len(ch) <= 64 and all(new[k * 512:k * 512 + 512] == b"\xe5" * 512 for k in ch), ch
+    old, new = open(CARDS[0], "rb").read(), image(b, d); ch = [k for k in range(0, len(old), 256) if old[k:k + 256] != new[k:k + 256]]      # sm8 sectors are 256-byte aligned
+    assert 2 <= len(ch) <= 128 and all(new[k:k + 256] == b"\xe5" * 256 for k in ch), ch
     sds = [os.path.join(d, "a.img"), CARDS[1]]; open(sds[0], "wb").write(new); sds[1] = shutil.copy(CARDS[1], os.path.join(d, "b.img"))
     dos_run(d, [("AGAIN", prog("AGAIN RUNS"))], ['MOVE "C:" IN "Games"', 'COPY "A:AGAIN" TO "C:AGAIN"'], sds); b.close()
     b = boot3e(mkdsk(d), i, sds); eq(names(b), ["AGAIN"]); b.key(" "); assert b.wait("AGAIN RUNS"), b.text()
@@ -358,7 +392,7 @@ def t_plain_plus3_has_no_partitions(d):
     b = boot(mkdsk(d)); drives(b); b.key("N"); settle(b, "need the +3e"); b.key("E"); settle(b, "Only for SD")
 def t_real3e_protects_its_own_partition(d):
     c = blank(d); dos_run(d, FILES[1:] + [("BROWSE", FILES[0][1])], ['NEW DATA "Boot",4', 'MOVE "C:" IN "Boot" ASN', 'COPY "A:BROWSER.BIN" TO "C:BROWSER.BIN"', 'COPY "A:BROWSE" TO "C:DISK"', 'LOAD "C:" ASN'], [c])
-    b = Bench(None, roms=P3E + "/mmcen3e", sd=[c]); assert b.wait("Loader"); b.frames(20); b.key("~"); ready(b, 8000); drives(b)
+    b = bench3e(None, [c]); b.key("~"); ready(b, 8000); drives(b)
     for k in "EF": b.key(k); settle(b, "running from it")
     eq(image(b, d) == open(c, "rb").read(), True)
 def t_real3e_deleted_name_is_not_hidden_later(d):
@@ -388,21 +422,26 @@ def t_real3e_renamed_drive_stays_hidden(d):
 def t_real3e_rename_own_partition(d):
     c = blank(d); dos_run(d, FILES[1:] + [("BROWSE", FILES[0][1])], ['NEW DATA "Boot",4', 'MOVE "C:" IN "Boot" ASN', 'COPY "A:BROWSER.BIN" TO "C:BROWSER.BIN"', 'COPY "A:BROWSE" TO "C:DISK"', 'LOAD "C:" ASN'], [c])
     for _ in range(2):                  # it must still start from the card afterwards
-        b = Bench(None, roms=P3E + "/mmcen3e", sd=[c]); assert b.wait("Loader"); b.frames(20); b.key("~"); ready(b, 8000); n = drives(b)[0][1]
+        b = bench3e(None, [c]); b.key("~"); ready(b, 8000); n = drives(b)[0][1]
         assert "renamed" in rename(b, n, n + "x"); open(c, "wb").write(image(b, d)); b.close()
     eq(n, "Bootx")
 
-def run(t):
-    d = tempfile.mkdtemp(prefix="p3e-")
+def run(t, i=None):
+    d = tempfile.mkdtemp(prefix="p3e-"); T.i = i
     try: t(d); return None
     except Exception: return traceback.format_exc(limit=-2)
     finally: shutil.rmtree(d, ignore_errors=True)
 if __name__ == "__main__":
-    tests = [(n, f) for n, f in list(globals().items()) if n.startswith("t_") and (len(sys.argv) < 2 or any(a in n for a in sys.argv[1:]))]
+    only = [a[8:] for a in sys.argv[1:] if a.startswith("--iface=")]; pick_ = [a for a in sys.argv[1:] if not a.startswith("--")]
+    found = [(n, f) for n, f in list(globals().items()) if n.startswith("t_") and (not pick_ or any(a in n for a in pick_))]
+    use = [i for i in IFACES if not only or i in only]; real = [t for t in found if "real3e" in t[0]]
+    for i in ALL:
+        if real and i not in IFACES: print("SKIPPED the +3e %s tests: no %sen3e*.rom in %s" % (i, i, P3E))
+    tests = [(n, f, None) for n, f in found if "real3e" not in n] + [(n, f, i) for i in use for n, f in real]
     cards = tempfile.mkdtemp(prefix="p3e-cards-")
-    if any("real3e" in n for n, _ in tests):
-        if HAVE_P3E: make_cards(cards)
-        else: print("SKIPPED the real +3e tests: no ROMs in " + P3E); tests = [t for t in tests if "real3e" not in t[0]]
-    with ThreadPoolExecutor(max(1, min(6, (os.cpu_count() or 2) - 2))) as ex: res = list(ex.map(lambda t: run(t[1]), tests))
-    for (n, _), r in zip(tests, res): print("%s  %s" % ("FAIL" if r else "ok  ", n[2:].replace("model_", "[model] ").replace("real3e_", "[+3e ROM] ").replace("_", " ")) + ("\n" + r if r else ""))
+    def prepare(i): T.i = i; os.makedirs(os.path.join(cards, i)); make_cards(os.path.join(cards, i))
+    with ThreadPoolExecutor(max(1, min(6, (os.cpu_count() or 2) - 2))) as ex:
+        if real: list(ex.map(prepare, use))
+        res = list(ex.map(lambda t: run(t[1], t[2]), tests))
+    for (n, _, i), r in zip(tests, res): print("%s  %s" % ("FAIL" if r else "ok  ", n[2:].replace("model_", "[model] ").replace("real3e_", "[+3e ROM %s] " % i).replace("_", " ")) + ("\n" + r if r else ""))
     shutil.rmtree(cards, ignore_errors=True); bad = sum(r is not None for r in res); print("%d passed, %d failed" % (len(res) - bad, bad)); sys.exit(bad > 0)

@@ -37,6 +37,7 @@ PROG    equ $5C53
 CH_ADD  equ $5C5D
 
 ROWS    equ 16              ; rows in a list
+SMALLF  equ 32              ; files on the screen in the small font: two columns of ROWS
 TOPROW  equ 4
 MSGROW  equ 21
 
@@ -88,6 +89,8 @@ start:  ld (basicsp),sp
         ld (mode),a
         ld hl,0
         ld (notice),hl
+        ld a,ROWS
+        ld (mainwin),a
         ld hl,$FFFF          ; treat everything as held down until it is seen released
         ld (last),hl
         ld hl,0
@@ -125,6 +128,8 @@ mainl:  call event
         jr nz,rescan
         bit 3,a
         jp nz,quit
+        bit 7,a
+        jp nz,font
         ld a,d
         bit 4,a
         jp nz,launch
@@ -1022,7 +1027,36 @@ stubend:
 ;--- the two lists: files, and drives --------------------------------------------------------------------
 setmain: ld hl,filerow
         ld (rowfn),hl
+        ld a,(mainwin)
+        ld (window),a
         ret
+
+font:   ld a,(mainwin)       ; F: the other font, with the same file selected
+        xor ROWS+SMALLF
+        ld (mainwin),a
+        ld c,a
+        ld hl,(sel)
+        ld a,l
+        and $F0
+        ld l,a
+        bit 5,c
+        jr z,fo1
+        ld de,ROWS
+        or a
+        sbc hl,de
+        jr nc,fo1
+        ld hl,0
+fo1:    ld (top),hl
+        call setmain
+        call drawlist
+        call savecfg
+        ld hl,t_blank
+        call message
+        ld hl,(count)
+        ld a,h
+        or l
+        call z,empty
+        jp mainl
 
 entry:  inc hl               ; HL = address of list entry HL
         ld d,h
@@ -1066,15 +1100,16 @@ msgo:   push hl
         ld a,h
         or a
         jr nz,msdn2
-        ld a,l
-        cp ROWS
-        jr c,msbar
-msdn2:  ld hl,(top)
-        ld de,ROWS/2
+        ld a,(window)
+        dec a
+        cp l
+        jr nc,msbar
+msdn2:  call halfwin
+        ld hl,(top)
         add hl,de
         jr mstop
-msup2:  ld hl,(top)
-        ld de,ROWS/2
+msup2:  call halfwin
+        ld hl,(top)
         or a
         sbc hl,de
         jr nc,mstop
@@ -1086,10 +1121,39 @@ bar:    ld hl,(sel)          ; colour the selected row with C
         ld de,(top)
         or a
         sbc hl,de
+        ld a,(window)
+        cp SMALLF
         ld a,l
+        jr z,bar6
         add a,TOPROW
         ld b,1
         jp rowattr
+bar6:   and 15               ; half a row
+        add a,TOPROW
+        ld h,0
+        ld e,l
+        ld l,a
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld a,e
+        and 16
+        or l
+        ld l,a
+        ld de,$5800
+        add hl,de
+        ld b,16
+ba1:    ld (hl),c
+        inc hl
+        djnz ba1
+        ret
+halfwin: ld a,(window)       ; DE = half of what the window shows
+        rrca
+        ld e,a
+        ld d,0
+        ret
 
 drawlist: ld hl,(count)
         ld a,h
@@ -1103,6 +1167,9 @@ drawlist: ld hl,(count)
         ld b,0
 dl1:    push bc
         push hl
+        ld a,(window)
+        cp SMALLF
+        jr z,dl4
         ld a,b
         add a,TOPROW
         ld d,a
@@ -1120,10 +1187,12 @@ dl3:    pop hl
         inc hl
         pop bc
         inc b
-        ld a,b
-        cp ROWS
+        ld a,(window)
+        cp b
         jr nz,dl1
-        jr msbar
+        jp msbar
+dl4:    call smallrow
+        jr dl3
 rowjp:  push hl
         ld hl,(rowfn)
         ex (sp),hl
@@ -1177,6 +1246,169 @@ fr2:    call puts
 fr3:    call putc
         ld b,3
         jp spaces
+
+; file HL in place B (0-31) of the window, in the small font: " NAME    .EXT  12K"
+smallrow: ld a,b
+        and 15
+        add a,TOPROW
+        ld c,a
+        and $18
+        or $40
+        ld d,a
+        ld a,c
+        and 7
+        rrca
+        rrca
+        rrca
+        ld e,a
+        ld a,b
+        and 16
+        or e
+        ld e,a
+        ld (at6),de
+        ex de,hl
+        ld c,8
+sr1:    push hl
+        ld b,16
+sr2:    ld (hl),0
+        inc l
+        djnz sr2
+        pop hl
+        inc h
+        dec c
+        jr nz,sr1
+        ex de,hl
+        ld de,(count)
+        or a
+        sbc hl,de
+        ret nc
+        add hl,de
+        call entry
+        ld a,6
+        ld (x6),a
+        ld b,8
+        call putn6
+        ld a,(hl)
+        cp ' '
+        ld a,'.'
+        jr nz,sr3
+        ld a,' '
+sr3:    call putc6
+        ld b,3
+        call putn6
+        ld a,(hl)
+        push af
+        ld hl,t_size
+        call num3
+        ld a,90
+        ld (x6),a
+        ld hl,t_size
+        ld b,4
+        call putn6
+        pop af
+        inc a
+        ret nz
+        ld a,'+'
+        jr putc6
+putn6:  ld a,(hl)
+        inc hl
+        call putc6
+        djnz putn6
+        ret
+
+; one character (x6) pixels right of (at6), which has been cleared.  Lower case is shown as capitals.
+putc6:  push hl
+        push de
+        push bc
+        cp 96
+        jr c,p61
+        sub 32
+p61:    sub 32
+        jr z,p66
+        jr nc,p62
+        ld a,'?'-32
+p62:    ld l,a               ; x 6
+        ld e,a
+        ld h,0
+        ld d,h
+        add hl,hl
+        add hl,de
+        add hl,hl
+        ld de,font6
+        add hl,de
+        ex de,hl
+        ld a,(x6)
+        ld c,a
+        rrca
+        rrca
+        rrca
+        and 31
+        ld hl,(at6)
+        add a,l
+        ld l,a
+        ld b,6
+        ld a,c               ; the four places a character can have in its bytes
+        and 6
+        jr z,q0
+        cp 4
+        jr c,q2
+        jr z,q4
+q6:     inc h
+        ld a,(de)
+        inc de
+        rlca
+        rlca
+        ld c,a
+        and $03
+        or (hl)
+        ld (hl),a
+        inc l
+        ld a,c
+        and $FC
+        ld (hl),a
+        dec l
+        djnz q6
+        jr p66
+q4:     inc h
+        ld a,(de)
+        inc de
+        rrca
+        rrca
+        rrca
+        rrca
+        ld c,a
+        and $0F
+        or (hl)
+        ld (hl),a
+        inc l
+        ld a,c
+        and $F0
+        ld (hl),a
+        dec l
+        djnz q4
+        jr p66
+q2:     inc h
+        ld a,(de)
+        inc de
+        rrca
+        rrca
+        or (hl)
+        ld (hl),a
+        djnz q2
+        jr p66
+q0:     inc h
+        ld a,(de)
+        inc de
+        ld (hl),a
+        djnz q0
+p66:    ld hl,x6
+        ld a,(hl)
+        add a,6
+        ld (hl),a
+        pop bc
+        pop de
+        pop hl
+        ret
 
 drvrow: ld a,l               ; "  C: PARTITION NAME    SHOWN"
         call getdrv
@@ -1237,7 +1469,9 @@ dv2:    ld a,(hl)
         cp (hl)
         jr nc,dv3
         ld (hl),a
-dv3:    ld hl,drvrow
+dv3:    ld a,ROWS
+        ld (window),a
+        ld hl,drvrow
         ld (rowfn),hl
         xor a
         ld (changed),a
@@ -2123,7 +2357,7 @@ wu2:    pop hl
         ret
 
 ;--- settings file ----------------------------------------------------------------------------------------------------
-; "P3EB1", 5 keys, number of hidden drives, then unit and name for each
+; "P3EB1", 5 keys, number of hidden drives, then unit and name for each; the last byte is 1 for the small font
 loadcfg: xor a
         ld (CFG+10),a
         ld hl,cfgname
@@ -2154,6 +2388,12 @@ lc1:    ld a,(de)
         inc hl
         inc de
         djnz lc1
+        ld a,(CFG+511)
+        dec a
+        jr nz,lc0
+        ld a,SMALLF
+        ld (mainwin),a
+lc0:
         ld bc,$0500
 lc2:    ld a,(hl)
         cp 40
@@ -2230,6 +2470,12 @@ savecfg: ld hl,CFG
         ld bc,511
         ld (hl),0
         ldir
+        ld a,(mainwin)
+        cp SMALLF
+        jr nz,sc0
+        ld a,1
+        ld (CFG+511),a
+sc0:
         ld hl,t_magic
         ld de,CFG
         ld bc,5
@@ -2522,8 +2768,9 @@ nu5:    ld (de),a
         ret
 
 ;--- text ------------------------------------------------------------------------------------------------------------------------
-t_help1: db " FIRE load  LEFT/RIGHT drive",0
+t_help1: db " FIRE load  < > drive  F font",0
 t_help2: db " D drives K keys R rescan X exit",0
+t_blank: db 0
 t_search: db " Looking for drives...",0
 t_reading: db " Reading the directory...",0
 t_prog: db " Checking     of     files",0
@@ -2587,6 +2834,72 @@ keys:   db 10,5,26,25,35     ; Q A O P SPACE
 cfgname: db "A:BROWSER.CFG",$FF
 wild:   db "A:*.*",$FF
         db 0
+; the small font: characters 32-95, 5 x 6 pixels in the top bits of each byte
+font6:
+        db $00,$00,$00,$00,$00,$00 ; space
+        db $20,$20,$20,$20,$00,$20 ; !
+        db $50,$50,$00,$00,$00,$00 ; "
+        db $50,$F8,$50,$50,$F8,$50 ; #
+        db $20,$78,$A0,$70,$28,$F0 ; $
+        db $C8,$D0,$20,$58,$98,$00 ; %
+        db $40,$A0,$40,$A8,$90,$68 ; &
+        db $20,$20,$40,$00,$00,$00 ; '
+        db $10,$20,$40,$40,$20,$10 ; (
+        db $40,$20,$10,$10,$20,$40 ; )
+        db $00,$50,$20,$F8,$20,$50 ; *
+        db $00,$20,$20,$F8,$20,$20 ; +
+        db $00,$00,$00,$00,$20,$40 ; ,
+        db $00,$00,$00,$F8,$00,$00 ; -
+        db $00,$00,$00,$00,$60,$60 ; .
+        db $00,$08,$10,$20,$40,$80 ; /
+        db $70,$98,$A8,$A8,$C8,$70 ; 0
+        db $20,$60,$20,$20,$20,$70 ; 1
+        db $70,$88,$08,$30,$40,$F8 ; 2
+        db $70,$88,$30,$08,$88,$70 ; 3
+        db $10,$30,$50,$90,$F8,$10 ; 4
+        db $F8,$80,$F0,$08,$88,$70 ; 5
+        db $30,$40,$F0,$88,$88,$70 ; 6
+        db $F8,$08,$10,$20,$40,$40 ; 7
+        db $70,$88,$70,$88,$88,$70 ; 8
+        db $70,$88,$88,$78,$10,$60 ; 9
+        db $00,$60,$60,$00,$60,$60 ; :
+        db $00,$60,$00,$60,$20,$40 ; semicolon
+        db $00,$10,$20,$40,$20,$10 ; <
+        db $00,$00,$F8,$00,$F8,$00 ; =
+        db $00,$40,$20,$10,$20,$40 ; >
+        db $70,$88,$10,$20,$00,$20 ; ?
+        db $70,$88,$B8,$B8,$80,$70 ; @
+        db $70,$88,$88,$F8,$88,$88 ; A
+        db $F0,$88,$F0,$88,$88,$F0 ; B
+        db $70,$88,$80,$80,$88,$70 ; C
+        db $F0,$88,$88,$88,$88,$F0 ; D
+        db $F8,$80,$F0,$80,$80,$F8 ; E
+        db $F8,$80,$F0,$80,$80,$80 ; F
+        db $70,$88,$80,$98,$88,$78 ; G
+        db $88,$88,$F8,$88,$88,$88 ; H
+        db $70,$20,$20,$20,$20,$70 ; I
+        db $38,$10,$10,$10,$90,$60 ; J
+        db $88,$90,$E0,$A0,$90,$88 ; K
+        db $80,$80,$80,$80,$80,$F8 ; L
+        db $88,$D8,$A8,$A8,$88,$88 ; M
+        db $88,$C8,$A8,$98,$88,$88 ; N
+        db $70,$88,$88,$88,$88,$70 ; O
+        db $F0,$88,$88,$F0,$80,$80 ; P
+        db $70,$88,$88,$A8,$90,$68 ; Q
+        db $F0,$88,$88,$F0,$90,$88 ; R
+        db $78,$80,$70,$08,$08,$F0 ; S
+        db $F8,$20,$20,$20,$20,$20 ; T
+        db $88,$88,$88,$88,$88,$70 ; U
+        db $88,$88,$88,$88,$50,$20 ; V
+        db $88,$88,$A8,$A8,$A8,$50 ; W
+        db $88,$50,$20,$20,$50,$88 ; X
+        db $88,$88,$50,$20,$20,$20 ; Y
+        db $F8,$10,$20,$40,$80,$F8 ; Z
+        db $70,$40,$40,$40,$40,$70 ; [
+        db $00,$80,$40,$20,$10,$08 ; \
+        db $70,$10,$10,$10,$10,$70 ; ]
+        db $20,$50,$88,$00,$00,$00 ; ^
+        db $00,$00,$00,$00,$00,$F8 ; _
 codeend:
 
 ;--- variables, not saved in the file -------------------------------------------------------------------------------------------------
@@ -2615,6 +2928,10 @@ src:      ds 2
 dst:      ds 2
 errtxt:   ds 2
 rowfn:    ds 2
+mainwin:  ds 1                ; files shown at once: ROWS, or SMALLF in the small font
+window:   ds 1                ; the same for the list now on the screen
+at6:      ds 2
+x6:       ds 1
 changed:  ds 1
 numbuf:   ds 3
 hdr:      ds 8
