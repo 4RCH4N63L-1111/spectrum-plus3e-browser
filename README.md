@@ -138,3 +138,7 @@ files from [p3eroms.zip](https://worldofspectrum.org/zxplus3e/p3eroms.html). The
   `MOVE ... BIN` and `MOVE ... FOR` byte for byte.
 - `[model]`: the +3 v4.1 ROMs with a model of the SD card calls, for awkward cases such as 20 partitions.
 - The rest run the +3 v4.1 ROMs from an emulated floppy.
+
+## Licence
+
+[GPL-3.0](LICENSE). The +3e ROMs are not included and have their own terms.
